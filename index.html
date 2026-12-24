@@ -396,7 +396,7 @@ body.has-cart-bar #branchesBtn{bottom:5.5rem}
   <h3 class="font-bold text-lg mb-1 text-chocolate-900">نسخ احتياطي واستعادة</h3>
   <p class="text-xs text-chocolate-600 mb-3 leading-relaxed">احفظ كل بيانات الموقع على هاتفك (أصناف، أسعار، صور، إعدادات، فروع…). وإذا صار أي خطأ استورد آخر نسخة وترجع كل شي كما كان.</p>
   <div class="flex flex-col gap-2">
-    <button type="button" id="btnExportBackup" class="w-full bg-chocolate-800 text-white font-bold py-2.5 rounded-xl text-sm">⬇ حفظ نسخة احتياطية على الهاتف</button>
+    <button type="button" id="btnExportBackup" class="w-full bg-chocolate-800 text-white font-bold py-2.5 rounded-xl text-sm">⬇ حفظ نسخة احتياطية (اختر المكان)</button>
     <label class="w-full bg-white border-2 border-dashed border-chocolate-300 text-chocolate-800 font-bold py-2.5 rounded-xl text-sm text-center cursor-pointer">
       ⬆ استيراد نسخة محفوظة
       <input type="file" id="importBackupFile" accept="application/json,.json" class="hidden">
@@ -1382,99 +1382,51 @@ async function exportFullBackup(){
       menu_items:itemsRes.data||[],
       site_settings:settingsObj
     };
-    const blob=new Blob([JSON.stringify(backup,null,2)],{type:'application/json'});
-    const url=URL.createObjectURL(blob);
-    const a=document.createElement('a');
+    const text=JSON.stringify(backup,null,2);
     const d=new Date();
     const stamp=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')+'_'+String(d.getHours()).padStart(2,'0')+String(d.getMinutes()).padStart(2,'0');
+    const defaultName='rukn-backup-'+stamp+'.json';
+    if(st) st.textContent='اختر مكان الحفظ...';
+    // يسمح باختيار مكان الحفظ عند دعم المتصفح (Chrome / Edge / بعض أندرويد)
+    if(window.showSaveFilePicker){
+      try{
+        const handle=await window.showSaveFilePicker({
+          suggestedName:defaultName,
+          types:[{description:'نسخة احتياطية JSON',accept:{'application/json':['.json']}}]
+        });
+        const writable=await handle.createWritable();
+        await writable.write(text);
+        await writable.close();
+        if(st) st.textContent='تم الحفظ في المكان الذي اخترته ✓  ('+(backup.menu_items.length)+' صنف · '+(Object.keys(backup.site_settings).length)+' إعداد)';
+        showToast('تم حفظ النسخة في المكان الذي اخترته');
+        return;
+      }catch(pickErr){
+        // المستخدم ألغى الاختيار
+        if(pickErr&&(pickErr.name==='AbortError'||pickErr.name==='NotAllowedError')){
+          if(st) st.textContent='تم إلغاء الحفظ';
+          return;
+        }
+        console.warn('save picker fallback',pickErr);
+      }
+    }
+    // بديل: تحميل عادي (يفتح قائمة الحفظ أو مجلد التنزيلات حسب الهاتف)
+    const blob=new Blob([text],{type:'application/json'});
+    const url=URL.createObjectURL(blob);
+    const a=document.createElement('a');
     a.href=url;
-    a.download='rukn-backup-'+stamp+'.json';
+    a.download=defaultName;
     document.body.appendChild(a);
     a.click();
     a.remove();
     setTimeout(()=>URL.revokeObjectURL(url),2000);
-    if(st) st.textContent='تم الحفظ ✓  ('+(backup.menu_items.length)+' صنف · '+(Object.keys(backup.site_settings).length)+' إعداد)';
-    showToast('تم حفظ النسخة الاحتياطية');
+    if(st) st.textContent='تم إرسال الملف للحفظ ✓  ('+(backup.menu_items.length)+' صنف · '+(Object.keys(backup.site_settings).length)+' إعداد) — اختر المجلد من نافذة الهاتف إن ظهرت';
+    showToast('اختر مكان الحفظ من نافذة الهاتف');
   }catch(e){
     console.error(e);
     if(st) st.textContent='فشل التصدير: '+(e.message||e);
     showToast('فشل حفظ النسخة');
   }finally{
     if(btn){btn.disabled=false;btn.textContent='⬇ حفظ نسخة احتياطية على الهاتف'}
-  }
-}
-async function importFullBackup(file){
-  const st=document.getElementById('backupStatus');
-  if(!file) return;
-  if(!confirm('استيراد النسخة سيستبدل الأصناف والإعدادات الحالية بالنسخة المحفوظة. متأكد؟')) return;
-  try{
-    if(st) st.textContent='قراءة الملف...';
-    const text=await file.text();
-    const backup=JSON.parse(text);
-    if(!backup||typeof backup!=='object') throw new Error('ملف غير صالح');
-    if(!Array.isArray(backup.menu_items)) throw new Error('الملف لا يحتوي أصناف');
-    if(!backup.site_settings||typeof backup.site_settings!=='object') throw new Error('الملف لا يحتوي إعدادات');
-    if(st) st.textContent='استعادة الإعدادات...';
-    for(const [k,v] of Object.entries(backup.site_settings)){
-      const err=await upsertSetting(k, v==null?'':String(v));
-      if(err) console.warn('setting',k,err);
-      settings[k]=v==null?'':String(v);
-    }
-    if(st) st.textContent='استعادة الأصناف...';
-    const incoming=backup.menu_items;
-    const keepIds=new Set();
-    for(const it of incoming){
-      const row={
-        name:it.name||'',
-        description:it.description||'',
-        price_try:Number(it.price_try)||0,
-        price_syp:Number(it.price_syp)||0,
-        image_url:it.image_url||'',
-        category:it.category||'',
-        category_icon:it.category_icon||'',
-        sort_order:Number(it.sort_order)||0,
-        is_available:it.is_available!==false,
-        is_hidden:!!it.is_hidden
-      };
-      if(it.id){
-        row.id=it.id;
-        keepIds.add(it.id);
-        const {error}=await sbClient.from('menu_items').upsert(row);
-        if(error){
-          // fallback insert without id
-          delete row.id;
-          const ins=await sbClient.from('menu_items').insert(row).select('id').single();
-          if(ins.error) console.warn('item',it.name,ins.error);
-          else if(ins.data&&ins.data.id) keepIds.add(ins.data.id);
-        }
-      } else {
-        const ins=await sbClient.from('menu_items').insert(row).select('id').single();
-        if(ins.error) console.warn('item',it.name,ins.error);
-        else if(ins.data&&ins.data.id) keepIds.add(ins.data.id);
-      }
-    }
-    // remove items not in backup
-    const {data:existing}=await sbClient.from('menu_items').select('id');
-    if(existing&&existing.length){
-      const toDel=existing.map(x=>x.id).filter(id=>!keepIds.has(id));
-      for(let i=0;i<toDel.length;i+=50){
-        const chunk=toDel.slice(i,i+50);
-        await sbClient.from('menu_items').delete().in('id',chunk);
-      }
-    }
-    try{sessionStorage.setItem('rukn_settings_v1',JSON.stringify(settings))}catch(e){}
-    try{sessionStorage.removeItem('rukn_items_v1')}catch(e){}
-    await loadAll();
-    applySettings();
-    if(st) st.textContent='تمت الاستعادة بنجاح ✓';
-    showToast('تمت استعادة النسخة الاحتياطية');
-  }catch(e){
-    console.error(e);
-    if(st) st.textContent='فشل الاستيراد: '+(e.message||e);
-    showToast('فشل استيراد النسخة');
-  }finally{
-    const inp=document.getElementById('importBackupFile');
-    if(inp) inp.value='';
   }
 }
 (function bindBackupUI(){
